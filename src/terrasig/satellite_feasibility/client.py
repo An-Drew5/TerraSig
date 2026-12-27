@@ -22,6 +22,7 @@ from terrasig.satellite_feasibility.errors import (
     MalformedCatalogueResponseError,
 )
 from terrasig.satellite_feasibility.models import (
+    DuplicateObservation,
     ObservationRecord,
     RejectedItem,
     SatelliteCollection,
@@ -107,7 +108,9 @@ class _CollectionOutcome:
 
     observations: list[ObservationRecord] = field(default_factory=list)
     rejected_items: list[RejectedItem] = field(default_factory=list)
+    duplicate_observations: list[DuplicateObservation] = field(default_factory=list)
     items_received: int = 0
+    pages_retrieved: int = 0
     issue: SearchIssue | None = None
     complete: bool = True
 
@@ -188,14 +191,18 @@ class SatelliteFeasibilityClient:
         successful: list[SatelliteCollection] = []
         issues: list[SearchIssue] = []
         rejected_items: list[RejectedItem] = []
+        duplicate_observations: list[DuplicateObservation] = []
         items_received: dict[str, int] = {}
+        pages_retrieved: dict[str, int] = {}
         incomplete: list[SatelliteCollection] = []
 
         for selected_collection in request.collections:
             outcome = self._search_collection(request, selected_collection)
             observations.extend(outcome.observations)
             rejected_items.extend(outcome.rejected_items)
+            duplicate_observations.extend(outcome.duplicate_observations)
             items_received[selected_collection.value] = outcome.items_received
+            pages_retrieved[selected_collection.value] = outcome.pages_retrieved
             if outcome.issue is not None:
                 issues.append(outcome.issue)
             if outcome.complete:
@@ -213,6 +220,10 @@ class SatelliteFeasibilityClient:
             rejected_items=tuple(rejected_items),
             items_received=items_received,
             incomplete_collections=tuple(incomplete),
+            pages_retrieved=pages_retrieved,
+            duplicate_observations=tuple(duplicate_observations),
+            page_size=self.page_size,
+            max_pages=self.max_pages,
         )
 
     def _search_collection(
@@ -234,6 +245,7 @@ class SatelliteFeasibilityClient:
         visited: set[tuple[str, str, str]] = set()
         outcome = _CollectionOutcome()
         page_count = 0
+        seen_observations: dict[tuple[str, str], int] = {}
 
         while True:
             page_key = (
@@ -245,6 +257,7 @@ class SatelliteFeasibilityClient:
                 outcome.issue = SearchIssue(
                     collection.value,
                     "STAC pagination returned a repeated page request.",
+                    failed_entirely=outcome.pages_retrieved == 0,
                 )
                 outcome.complete = False
                 return outcome
@@ -261,8 +274,40 @@ class SatelliteFeasibilityClient:
                         "STAC search response must contain a features array."
                     )
                 page_count += 1
+                outcome.pages_retrieved = page_count
                 for feature in features:
                     outcome.items_received += 1
+                    candidate_id = (
+                        feature.get("id") if isinstance(feature, dict) else None
+                    )
+                    candidate_collection = (
+                        feature.get("collection") if isinstance(feature, dict) else None
+                    )
+                    collection_identity_valid = candidate_collection is None or (
+                        isinstance(candidate_collection, str)
+                        and candidate_collection == collection.value
+                    )
+                    if candidate_collection is None:
+                        candidate_collection = collection.value
+                    candidate_key = (
+                        candidate_collection,
+                        candidate_id,
+                    )
+                    if (
+                        isinstance(candidate_id, str)
+                        and candidate_id.strip()
+                        and collection_identity_valid
+                        and candidate_key in seen_observations
+                    ):
+                        outcome.duplicate_observations.append(
+                            DuplicateObservation(
+                                item_id=candidate_id,
+                                collection=collection.value,
+                                first_page=seen_observations[candidate_key],
+                                duplicate_page=page_count,
+                            )
+                        )
+                        continue
                     try:
                         observation = normalize_feature(
                             feature, collection, self.endpoint
@@ -284,13 +329,26 @@ class SatelliteFeasibilityClient:
                             )
                         )
                     else:
-                        outcome.observations.append(observation)
+                        key = (observation.collection, observation.item_id)
+                        first_page = seen_observations.get(key)
+                        if first_page is None:
+                            seen_observations[key] = page_count
+                            outcome.observations.append(observation)
+                        else:
+                            outcome.duplicate_observations.append(
+                                DuplicateObservation(
+                                    item_id=observation.item_id,
+                                    collection=observation.collection,
+                                    first_page=first_page,
+                                    duplicate_page=page_count,
+                                )
+                            )
                 next_link = self._next_link(page)
             except CatalogueError as exc:
                 outcome.issue = SearchIssue(
                     collection=collection.value,
                     message=str(exc),
-                    failed_entirely=True,
+                    failed_entirely=outcome.pages_retrieved == 0,
                 )
                 outcome.complete = False
                 return outcome
@@ -314,7 +372,7 @@ class SatelliteFeasibilityClient:
                 outcome.issue = SearchIssue(
                     collection.value,
                     "STAC pagination link is missing a valid href.",
-                    failed_entirely=True,
+                    failed_entirely=outcome.pages_retrieved == 0,
                 )
                 outcome.complete = False
                 return outcome
@@ -333,7 +391,7 @@ class SatelliteFeasibilityClient:
                 outcome.issue = SearchIssue(
                     collection.value,
                     str(exc),
-                    failed_entirely=True,
+                    failed_entirely=outcome.pages_retrieved == 0,
                 )
                 outcome.complete = False
                 return outcome
@@ -344,7 +402,7 @@ class SatelliteFeasibilityClient:
                     outcome.issue = SearchIssue(
                         collection.value,
                         "STAC POST pagination link body must be an object.",
-                        failed_entirely=True,
+                        failed_entirely=outcome.pages_retrieved == 0,
                     )
                     outcome.complete = False
                     return outcome

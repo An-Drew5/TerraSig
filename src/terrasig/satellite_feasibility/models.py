@@ -75,8 +75,21 @@ class RejectedItem:
 
 
 @dataclass(frozen=True)
+class DuplicateObservation:
+    """A repeated valid item identity encountered during pagination."""
+
+    item_id: str
+    collection: str
+    first_page: int
+    duplicate_page: int
+
+
+@dataclass(frozen=True)
 class SearchIssue:
-    """A collection-specific error encountered during a search."""
+    """A collection-specific error.
+
+    ``failed_entirely`` is true only when no valid response page was retrieved.
+    """
 
     collection: str
     message: str
@@ -85,7 +98,12 @@ class SearchIssue:
 
 @dataclass(frozen=True)
 class SearchResult:
-    """Search results and any per-collection catalogue failures."""
+    """Search results with explicit complete, incomplete, and failed states.
+
+    ``successful_collections`` completed every requested page.
+    ``incomplete_collections`` retrieved at least one valid page but could not
+    complete pagination. A failed collection did not return a valid page.
+    """
 
     request: SearchRequest
     observations: tuple[ObservationRecord, ...]
@@ -96,25 +114,18 @@ class SearchResult:
     rejected_items: tuple[RejectedItem, ...] = ()
     items_received: dict[str, int] | None = None
     incomplete_collections: tuple[SatelliteCollection, ...] = ()
+    pages_retrieved: dict[str, int] | None = None
+    duplicate_observations: tuple[DuplicateObservation, ...] = ()
+    page_size: int | None = None
+    max_pages: int | None = None
 
     @property
     def query_status(self) -> str:
         """Summarize whether all, some, or none of the collections succeeded."""
         if not self.issues:
             return "complete"
-        if (
-            self.successful_collections
-            or self.observations
-            or self.rejected_items
-            or (
-                self.incomplete_collections
-                and any(
-                    issue.collection
-                    in {item.value for item in self.incomplete_collections}
-                    and not issue.failed_entirely
-                    for issue in self.issues
-                )
-            )
-        ):
+        if self.successful_collections or self.incomplete_collections:
+            return "partial"
+        if self.observations or self.rejected_items or self.duplicate_observations:
             return "partial"
         return "failed"

@@ -82,18 +82,33 @@ print(observation_catalogue_json(result))
 The **availability summary** is a compact per-collection report: normalized
 observation counts (`observation_counts` / `normalized_counts`) and instant
 dates, items received, rejected-item counts and
-reasons, failed collections, incomplete collections, errors, and query status.
+reasons, duplicate counts, successful/failed/incomplete collections, errors,
+and query status.
 `complete` means the requested catalogue pages completed; it does not mean all
 returned items were valid. `partial` indicates retained results with an
-incomplete collection, a completed collection alongside a failed collection,
-or results retained before a collection failed. `failed` means no collection
-search completed and no observations or rejections were retained.
+incomplete collection (at least one valid response page was read but retrieval
+did not complete), or a completed collection alongside a collection that failed
+before its first valid page. `failed_collections` lists only collections that
+failed before any valid page; `incomplete_collections` lists collections that
+returned one or more valid pages but could not finish. Such collections are
+never listed as successful. `failed` means no collection completed or returned
+a valid page.
 
 The **observation catalogue** is a separate, provenance-rich export of each
 normalized STAC item, including temporal instant or interval metadata, geometry,
 bounding box, platform, applicable cloud cover, and processing properties.
 Missing metadata remains null. Rejected items appear in the summary with their
 item ID when available and a reason; they are not emitted as observations.
+Repeated `(collection, item_id)` entries are represented once, keeping the
+first valid occurrence; duplicate occurrences and their page numbers are
+reported separately for audit. Both reports record the query timestamp, source
+endpoint, requested area/CRS, date range and collections, page/item counts, and
+TerraSig version.
+
+Geometry checks verify GeoJSON structure, coordinate values and ranges, and
+polygon ring closure/minimum length. This is structural validation only, not a
+full geometry or topology validity check; that belongs in a future geospatial
+processing module.
 
 The search performs STAC metadata queries only. Metadata availability is not
 proof that imagery is suitable for measuring tank inventory. Sentinel-1 radar

@@ -128,14 +128,70 @@ def test_rejects_malformed_item_metadata(feature: object) -> None:
 @pytest.mark.parametrize(
     "geometry",
     [
-        {"type": "Unknown", "coordinates": [0, 0]},
-        {"type": "Point", "coordinates": [181, 0]},
-        {"type": "LineString", "coordinates": [[0, 0]]},
-        {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1]]]},
+        {"type": "Point", "coordinates": [-96.0, 36.0]},
+        {
+            "type": "Polygon",
+            "coordinates": [
+                [[-96, 35], [-95, 35], [-95, 36], [-96, 35]],
+            ],
+        },
+        {
+            "type": "MultiPolygon",
+            "coordinates": [
+                [
+                    [[-96, 35], [-95, 35], [-95, 36], [-96, 35]],
+                ],
+                [
+                    [[-94, 35], [-93, 35], [-93, 36], [-94, 35]],
+                ],
+            ],
+        },
     ],
 )
-def test_rejects_invalid_geojson_geometry(geometry: object) -> None:
-    with pytest.raises(MalformedCatalogueResponseError):
+def test_accepts_well_formed_geojson_geometry(geometry: dict[str, object]) -> None:
+    record = normalize_feature(
+        {**_feature(), "geometry": geometry},
+        SatelliteCollection.SENTINEL_2_L2A,
+    )
+
+    assert record.geometry == geometry
+
+
+def test_null_geojson_geometry_is_preserved() -> None:
+    record = normalize_feature(
+        {**_feature(), "geometry": None},
+        SatelliteCollection.SENTINEL_2_L2A,
+    )
+
+    assert record.geometry is None
+
+
+@pytest.mark.parametrize(
+    ("geometry", "message"),
+    [
+        (
+            {"type": "Point", "coordinates": "not-coordinates"},
+            "invalid GeoJSON position",
+        ),
+        ({"type": "Point", "coordinates": [181, 0]}, "outside WGS84 bounds"),
+        (
+            {
+                "type": "Polygon",
+                "coordinates": [[[-96, 35], [-95, 35], [-95, 36], [-96, 36]]],
+            },
+            "unclosed GeoJSON polygon ring",
+        ),
+        (
+            {"type": "Polygon", "coordinates": [[[-96, 35], [-95, 35], [-96, 35]]]},
+            "invalid GeoJSON coordinate sequence",
+        ),
+        ({"type": "Unknown", "coordinates": [0, 0]}, "unsupported GeoJSON geometry"),
+    ],
+)
+def test_rejects_malformed_geojson_geometry(
+    geometry: dict[str, object], message: str
+) -> None:
+    with pytest.raises(MalformedCatalogueResponseError, match=message):
         normalize_feature(
             {**_feature(), "geometry": geometry},
             SatelliteCollection.SENTINEL_2_L2A,

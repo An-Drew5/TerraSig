@@ -1,4 +1,8 @@
-"""Validate and normalize STAC Feature items into observation records."""
+"""Validate and normalize STAC Feature items into observation records.
+
+Geometry checks validate GeoJSON structure, coordinate values/ranges, and basic
+ring closure/length. They do not establish full geometric or topological validity.
+"""
 
 import math
 import re
@@ -261,9 +265,13 @@ def normalize_feature(
         )
     }
 
-    item_collection = feature.get("collection")
-    if not isinstance(item_collection, str) or not item_collection.strip():
+    item_collection = feature.get("collection", requested_collection.value)
+    if item_collection is None:
         item_collection = requested_collection.value
+    elif not isinstance(item_collection, str) or not item_collection.strip():
+        raise MalformedCatalogueResponseError(
+            f"STAC item {item_id!r} has an invalid collection identifier."
+        )
     elif item_collection != requested_collection.value:
         raise MalformedCatalogueResponseError(
             f"STAC item {item_id!r} collection does not match the requested collection."

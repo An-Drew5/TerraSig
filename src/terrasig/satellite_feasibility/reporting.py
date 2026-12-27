@@ -3,6 +3,7 @@
 import json
 from typing import Any
 
+from terrasig import __version__ as TERRASIG_VERSION
 from terrasig.satellite_feasibility.models import SearchResult
 
 
@@ -13,10 +14,14 @@ def build_availability_report(result: SearchResult) -> dict[str, Any]:
     dates: dict[str, list[str]] = dict.fromkeys(collection_names, [])
     received = dict.fromkeys(collection_names, 0)
     rejected = dict.fromkeys(collection_names, 0)
+    duplicates = dict.fromkeys(collection_names, 0)
+    pages = dict.fromkeys(collection_names, 0)
     for collection in collection_names:
         dates[collection] = []
     if result.items_received is not None:
         received.update(result.items_received)
+    if result.pages_retrieved is not None:
+        pages.update(result.pages_retrieved)
     for observation in result.observations:
         if observation.collection in counts:
             counts[observation.collection] += 1
@@ -25,6 +30,9 @@ def build_availability_report(result: SearchResult) -> dict[str, Any]:
     for item in result.rejected_items:
         if item.collection in rejected:
             rejected[item.collection] += 1
+    for duplicate in result.duplicate_observations:
+        if duplicate.collection in duplicates:
+            duplicates[duplicate.collection] += 1
     for collection_dates in dates.values():
         collection_dates.sort()
 
@@ -46,7 +54,24 @@ def build_availability_report(result: SearchResult) -> dict[str, Any]:
         "normalized_counts": counts.copy(),
         "observation_dates": dates,
         "items_received": received,
+        "pages_retrieved": pages,
+        "successful_collections": [
+            collection.value for collection in result.successful_collections
+        ],
         "rejected_counts": rejected,
+        "duplicate_counts": duplicates,
+        "duplicate_observations": [
+            {
+                "item_id": item.item_id,
+                "collection": item.collection,
+                "first_page": item.first_page,
+                "duplicate_page": item.duplicate_page,
+            }
+            for item in result.duplicate_observations
+        ],
+        "package_version": TERRASIG_VERSION,
+        "page_size": result.page_size,
+        "max_pages": result.max_pages,
         "rejected_items": [
             {
                 "item_id": item.item_id,
@@ -85,6 +110,7 @@ def availability_report_json(result: SearchResult, *, indent: int = 2) -> str:
 
 def build_observation_catalogue(result: SearchResult) -> dict[str, Any]:
     """Build a provenance-rich catalogue distinct from the availability summary."""
+    summary = build_availability_report(result)
     observations = []
     for observation in sorted(
         result.observations, key=lambda item: (item.collection, item.item_id)
@@ -122,6 +148,22 @@ def build_observation_catalogue(result: SearchResult) -> dict[str, Any]:
             collection.value for collection in result.request.collections
         ],
         "query_timestamp": result.query_timestamp,
+        "package_version": TERRASIG_VERSION,
+        "page_size": result.page_size,
+        "max_pages": result.max_pages,
+        "query_status": result.query_status,
+        "pages_retrieved": summary["pages_retrieved"],
+        "items_received": summary["items_received"],
+        "normalized_counts": summary["normalized_counts"],
+        "rejected_counts": summary["rejected_counts"],
+        "duplicate_counts": summary["duplicate_counts"],
+        "normalized_observation_count": len(result.observations),
+        "rejected_item_count": len(result.rejected_items),
+        "duplicate_count": len(result.duplicate_observations),
+        "failed_collections": summary["failed_collections"],
+        "successful_collections": summary["successful_collections"],
+        "incomplete_collections": summary["incomplete_collections"],
+        "errors": summary["errors"],
         "observations": observations,
     }
 

@@ -12,6 +12,7 @@ from terrasig.satellite_feasibility.errors import (
     MalformedCatalogueResponseError,
 )
 from terrasig.satellite_feasibility.models import (
+    DuplicateObservation,
     ObservationRecord,
     RejectedItem,
     SatelliteCollection,
@@ -36,6 +37,7 @@ __all__ = [
     "InputValidationError",
     "MalformedCatalogueResponseError",
     "ObservationRecord",
+    "DuplicateObservation",
     "RejectedItem",
     "SatelliteCollection",
     "SatelliteFeasibilityClient",
