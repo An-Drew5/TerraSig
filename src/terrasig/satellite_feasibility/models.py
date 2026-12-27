@@ -120,6 +120,33 @@ class SearchResult:
     max_pages: int | None = None
 
     @property
+    def normalized_counts(self) -> dict[str, int]:
+        """Return unique normalized observation counts by requested collection."""
+        counts = {collection.value: 0 for collection in self.request.collections}
+        for observation in self.observations:
+            if observation.collection in counts:
+                counts[observation.collection] += 1
+        return counts
+
+    @property
+    def rejected_counts(self) -> dict[str, int]:
+        """Return rejected-item counts by requested collection."""
+        counts = {collection.value: 0 for collection in self.request.collections}
+        for item in self.rejected_items:
+            if item.collection in counts:
+                counts[item.collection] += 1
+        return counts
+
+    @property
+    def duplicate_counts(self) -> dict[str, int]:
+        """Return duplicate occurrence counts by requested collection."""
+        counts = {collection.value: 0 for collection in self.request.collections}
+        for item in self.duplicate_observations:
+            if item.collection in counts:
+                counts[item.collection] += 1
+        return counts
+
+    @property
     def query_status(self) -> str:
         """Summarize whether all, some, or none of the collections succeeded."""
         if not self.issues:

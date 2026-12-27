@@ -10,11 +10,8 @@ from terrasig.satellite_feasibility.models import SearchResult
 def build_availability_report(result: SearchResult) -> dict[str, Any]:
     """Build a compact search summary, including rejections and failures."""
     collection_names = [collection.value for collection in result.request.collections]
-    counts = dict.fromkeys(collection_names, 0)
     dates: dict[str, list[str]] = dict.fromkeys(collection_names, [])
     received = dict.fromkeys(collection_names, 0)
-    rejected = dict.fromkeys(collection_names, 0)
-    duplicates = dict.fromkeys(collection_names, 0)
     pages = dict.fromkeys(collection_names, 0)
     for collection in collection_names:
         dates[collection] = []
@@ -23,16 +20,11 @@ def build_availability_report(result: SearchResult) -> dict[str, Any]:
     if result.pages_retrieved is not None:
         pages.update(result.pages_retrieved)
     for observation in result.observations:
-        if observation.collection in counts:
-            counts[observation.collection] += 1
-            if observation.acquisition_datetime is not None:
-                dates[observation.collection].append(observation.acquisition_datetime)
-    for item in result.rejected_items:
-        if item.collection in rejected:
-            rejected[item.collection] += 1
-    for duplicate in result.duplicate_observations:
-        if duplicate.collection in duplicates:
-            duplicates[duplicate.collection] += 1
+        if (
+            observation.collection in dates
+            and observation.acquisition_datetime is not None
+        ):
+            dates[observation.collection].append(observation.acquisition_datetime)
     for collection_dates in dates.values():
         collection_dates.sort()
 
@@ -50,16 +42,16 @@ def build_availability_report(result: SearchResult) -> dict[str, Any]:
             "end": result.request.end_datetime,
         },
         "collections_searched": collection_names,
-        "observation_counts": counts,
-        "normalized_counts": counts.copy(),
+        "observation_counts": result.normalized_counts,
+        "normalized_counts": result.normalized_counts,
         "observation_dates": dates,
         "items_received": received,
         "pages_retrieved": pages,
         "successful_collections": [
             collection.value for collection in result.successful_collections
         ],
-        "rejected_counts": rejected,
-        "duplicate_counts": duplicates,
+        "rejected_counts": result.rejected_counts,
+        "duplicate_counts": result.duplicate_counts,
         "duplicate_observations": [
             {
                 "item_id": item.item_id,

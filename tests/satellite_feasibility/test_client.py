@@ -154,6 +154,7 @@ def test_http_error_is_reported_with_collection_context() -> None:
     report = json.loads(availability_report_json(result))
     assert report["failed_collections"] == ["sentinel-2-l2a"]
     assert report["incomplete_collections"] == []
+    assert report["successful_collections"] == []
 
 
 def test_malformed_search_response_is_reported() -> None:
@@ -289,6 +290,7 @@ def test_pagination_cannot_leave_catalogue_origin() -> None:
     report = json.loads(availability_report_json(result))
     assert report["failed_collections"] == []
     assert report["incomplete_collections"] == ["sentinel-2-l2a"]
+    assert report["successful_collections"] == []
 
 
 def test_page_limit_preserves_results_and_marks_collection_incomplete() -> None:
@@ -439,10 +441,14 @@ def test_duplicate_items_across_pages_are_recorded_and_not_counted_twice() -> No
         "synthetic-repeat",
     )
     assert (duplicate.first_page, duplicate.duplicate_page) == (1, 2)
+    assert result.normalized_counts == {"sentinel-2-l2a": 2}
+    assert result.duplicate_counts == {"sentinel-2-l2a": 1}
+    assert result.rejected_counts == {"sentinel-2-l2a": 0}
     report = json.loads(availability_report_json(result))
     assert report["items_received"] == {"sentinel-2-l2a": 3}
     assert report["normalized_counts"] == {"sentinel-2-l2a": 2}
     assert report["duplicate_counts"] == {"sentinel-2-l2a": 1}
+    assert report["rejected_counts"] == {"sentinel-2-l2a": 0}
     assert report["duplicate_observations"][0]["item_id"] == "synthetic-repeat"
 
 
