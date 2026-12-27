@@ -25,7 +25,12 @@ class SearchRequest:
 
 @dataclass(frozen=True)
 class ObservationRecord:
-    """Normalized metadata for one STAC item; image assets are not downloaded."""
+    """Normalized STAC metadata for one item; imagery is never downloaded.
+
+    ``acquisition_datetime`` remains the public instant field. Interval-based
+    records use ``interval_start`` and/or ``interval_end`` and leave the instant
+    field unset.
+    """
 
     item_id: str
     collection: str
@@ -36,6 +41,10 @@ class ObservationRecord:
     platform: str | None
     processing_metadata: dict[str, Any]
     source_catalogue: str
+    interval_start: str | None = None
+    interval_end: str | None = None
+    temporal_status: str = "missing"
+    temporal_metadata: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-compatible representation of this observation."""
@@ -49,7 +58,20 @@ class ObservationRecord:
             "platform": self.platform,
             "processing_metadata": self.processing_metadata,
             "source_catalogue": self.source_catalogue,
+            "interval_start": self.interval_start,
+            "interval_end": self.interval_end,
+            "temporal_status": self.temporal_status,
+            "temporal_metadata": self.temporal_metadata,
         }
+
+
+@dataclass(frozen=True)
+class RejectedItem:
+    """An item present in a response but rejected during normalization."""
+
+    item_id: str | None
+    collection: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -58,6 +80,7 @@ class SearchIssue:
 
     collection: str
     message: str
+    failed_entirely: bool = True
 
 
 @dataclass(frozen=True)
@@ -70,12 +93,28 @@ class SearchResult:
     issues: tuple[SearchIssue, ...]
     query_timestamp: str
     source_endpoint: str
+    rejected_items: tuple[RejectedItem, ...] = ()
+    items_received: dict[str, int] | None = None
+    incomplete_collections: tuple[SatelliteCollection, ...] = ()
 
     @property
     def query_status(self) -> str:
         """Summarize whether all, some, or none of the collections succeeded."""
         if not self.issues:
             return "complete"
-        if self.successful_collections:
+        if (
+            self.successful_collections
+            or self.observations
+            or self.rejected_items
+            or (
+                self.incomplete_collections
+                and any(
+                    issue.collection
+                    in {item.value for item in self.incomplete_collections}
+                    and not issue.failed_entirely
+                    for issue in self.issues
+                )
+            )
+        ):
             return "partial"
         return "failed"

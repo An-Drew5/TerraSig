@@ -45,11 +45,67 @@ def test_normalizes_optional_observation_metadata() -> None:
 
 def test_cloud_cover_is_not_used_for_sentinel_1() -> None:
     record = normalize_feature(
-        _feature(),
+        {**_feature(), "collection": "sentinel-1-grd"},
         SatelliteCollection.SENTINEL_1_GRD,
     )
 
     assert record.cloud_cover is None
+
+
+def test_normalizes_timezone_aware_timestamp_to_utc() -> None:
+    record = normalize_feature(
+        _feature({"datetime": "2025-01-02T12:30:00+02:30"}),
+        SatelliteCollection.SENTINEL_2_L2A,
+    )
+
+    assert record.acquisition_datetime == "2025-01-02T10:00:00Z"
+    assert record.temporal_status == "instant"
+    assert record.temporal_metadata == {"datetime": "2025-01-02T12:30:00+02:30"}
+
+
+def test_rejects_malformed_timestamp_values() -> None:
+    for timestamp in ("yesterday", "2025-01-02", "2025-01-02T10:00:00"):
+        with pytest.raises(MalformedCatalogueResponseError, match="RFC-3339"):
+            normalize_feature(
+                _feature({"datetime": timestamp}),
+                SatelliteCollection.SENTINEL_2_L2A,
+            )
+
+
+def test_normalizes_interval_without_inventing_an_acquisition_instant() -> None:
+    record = normalize_feature(
+        _feature(
+            {
+                "datetime": None,
+                "start_datetime": "2025-01-02T10:00:00+02:00",
+                "end_datetime": "2025-01-02T12:00:00+02:00",
+            }
+        ),
+        SatelliteCollection.SENTINEL_2_L2A,
+    )
+
+    assert record.temporal_status == "interval"
+    assert record.acquisition_datetime is None
+    assert record.interval_start == "2025-01-02T08:00:00Z"
+    assert record.interval_end == "2025-01-02T10:00:00Z"
+    assert record.temporal_metadata == {
+        "datetime": None,
+        "start_datetime": "2025-01-02T10:00:00+02:00",
+        "end_datetime": "2025-01-02T12:00:00+02:00",
+    }
+
+
+def test_missing_temporal_metadata_is_explicit() -> None:
+    record = normalize_feature(
+        _feature({"datetime": None}),
+        SatelliteCollection.SENTINEL_2_L2A,
+    )
+
+    assert record.temporal_status == "missing"
+    assert record.acquisition_datetime is None
+    assert record.interval_start is None
+    assert record.interval_end is None
+    assert record.temporal_metadata == {"datetime": None}
 
 
 @pytest.mark.parametrize(
@@ -67,3 +123,20 @@ def test_cloud_cover_is_not_used_for_sentinel_1() -> None:
 def test_rejects_malformed_item_metadata(feature: object) -> None:
     with pytest.raises(MalformedCatalogueResponseError):
         normalize_feature(feature, SatelliteCollection.SENTINEL_2_L2A)
+
+
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        {"type": "Unknown", "coordinates": [0, 0]},
+        {"type": "Point", "coordinates": [181, 0]},
+        {"type": "LineString", "coordinates": [[0, 0]]},
+        {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1]]]},
+    ],
+)
+def test_rejects_invalid_geojson_geometry(geometry: object) -> None:
+    with pytest.raises(MalformedCatalogueResponseError):
+        normalize_feature(
+            {**_feature(), "geometry": geometry},
+            SatelliteCollection.SENTINEL_2_L2A,
+        )

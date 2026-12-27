@@ -17,5 +17,9 @@ class CatalogueRequestError(CatalogueError):
     """A network-level error while contacting the Copernicus STAC API."""
 
 
+class CatalogueRedirectError(CatalogueError):
+    """Raised when an HTTP redirect attempts to leave the catalogue origin."""
+
+
 class MalformedCatalogueResponseError(CatalogueError):
     """Raised when a STAC response cannot be normalized safely."""

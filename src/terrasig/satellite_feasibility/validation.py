@@ -75,10 +75,13 @@ def _format_datetime(value: datetime) -> str:
 
 
 def _validate_bbox(bbox: BBoxInput) -> tuple[float, float, float, float]:
-    """Validate a four-coordinate WGS84 bbox in west, south, east, north order."""
+    """Validate west, south, east, north WGS84 bounds.
+
+    Antimeridian-crossing bounds are intentionally unsupported.
+    """
     if (
         not isinstance(bbox, Sequence)
-        or isinstance(bbox, (str, bytes))
+        or isinstance(bbox, str | bytes)
         or len(bbox) != 4
     ):
         raise InputValidationError(
@@ -87,7 +90,7 @@ def _validate_bbox(bbox: BBoxInput) -> tuple[float, float, float, float]:
 
     values: list[float] = []
     for coordinate in bbox:
-        if isinstance(coordinate, bool) or not isinstance(coordinate, (int, float)):
+        if isinstance(coordinate, bool) or not isinstance(coordinate, int | float):
             raise InputValidationError("Bounding box coordinates must be numbers.")
         value = float(coordinate)
         if not math.isfinite(value):
@@ -111,7 +114,7 @@ def _validate_collections(
     collections: CollectionInput,
 ) -> tuple[SatelliteCollection, ...]:
     """Normalize one collection or an iterable of supported collection IDs."""
-    if isinstance(collections, (str, SatelliteCollection)):
+    if isinstance(collections, str | SatelliteCollection):
         values: Iterable[SatelliteCollection | str] = (collections,)
     elif isinstance(collections, Iterable):
         values = collections

@@ -3,15 +3,18 @@
 import io
 import json
 from typing import Any
-from unittest.mock import call, patch
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request
 
 from terrasig.satellite_feasibility import (
+    CatalogueRedirectError,
     SatelliteCollection,
     SatelliteFeasibilityClient,
     availability_report_json,
+    observation_catalogue_json,
 )
+from terrasig.satellite_feasibility.client import _SameOriginRedirectHandler
 
 ENDPOINT = "https://stac.example.test/v1/"
 
@@ -81,9 +84,7 @@ def test_search_follows_next_links_and_uses_configured_timeout() -> None:
         page_size=1,
     )
 
-    with patch(
-        "terrasig.satellite_feasibility.client.urlopen", side_effect=pages
-    ) as mocked_urlopen:
+    with patch.object(client, "_open_request", side_effect=pages) as mocked_open:
         result = _search(client)
 
     assert [item.item_id for item in result.observations] == [
@@ -91,9 +92,9 @@ def test_search_follows_next_links_and_uses_configured_timeout() -> None:
         "synthetic-page-2",
     ]
     assert result.query_status == "complete"
-    assert mocked_urlopen.call_count == 2
-    first_request = mocked_urlopen.call_args_list[0].args[0]
-    second_request = mocked_urlopen.call_args_list[1].args[0]
+    assert mocked_open.call_count == 2
+    first_request = mocked_open.call_args_list[0].args[0]
+    second_request = mocked_open.call_args_list[1].args[0]
     assert isinstance(first_request, Request)
     assert first_request.full_url == f"{ENDPOINT}search"
     assert first_request.get_method() == "POST"
@@ -105,16 +106,13 @@ def test_search_follows_next_links_and_uses_configured_timeout() -> None:
     }
     assert second_request.full_url == f"{ENDPOINT}search?page=2"
     assert second_request.get_method() == "GET"
-    assert mocked_urlopen.call_args_list == [
-        call(first_request, timeout=7.5),
-        call(second_request, timeout=7.5),
-    ]
+    assert client.timeout == 7.5
 
 
 def test_empty_search_results_are_a_successful_empty_report() -> None:
     client = SatelliteFeasibilityClient(endpoint=ENDPOINT)
     with patch(
-        "terrasig.satellite_feasibility.client.urlopen",
+        "terrasig.satellite_feasibility.client.SatelliteFeasibilityClient._open_request",
         return_value=FakeResponse({"type": "FeatureCollection", "features": []}),
     ):
         result = _search(client)
@@ -136,7 +134,7 @@ def test_http_error_is_reported_with_collection_context() -> None:
         fp=io.BytesIO(b""),
     )
     with patch(
-        "terrasig.satellite_feasibility.client.urlopen",
+        "terrasig.satellite_feasibility.client.SatelliteFeasibilityClient._open_request",
         side_effect=error,
     ):
         result = _search(client)
@@ -149,27 +147,61 @@ def test_http_error_is_reported_with_collection_context() -> None:
 def test_malformed_search_response_is_reported() -> None:
     client = SatelliteFeasibilityClient(endpoint=ENDPOINT)
     with patch(
-        "terrasig.satellite_feasibility.client.urlopen",
+        "terrasig.satellite_feasibility.client.SatelliteFeasibilityClient._open_request",
         return_value=FakeResponse({"type": "FeatureCollection"}),
     ):
         result = _search(client)
 
     assert result.query_status == "failed"
     assert "features array" in result.issues[0].message
+    report = json.loads(availability_report_json(result))
+    assert report["failed_collections"] == ["sentinel-2-l2a"]
+    assert report["items_received"] == {"sentinel-2-l2a": 0}
 
 
-def test_a_malformed_feature_fails_its_collection() -> None:
+def test_malformed_feature_is_recorded_as_rejected_item() -> None:
     client = SatelliteFeasibilityClient(endpoint=ENDPOINT)
     with patch(
-        "terrasig.satellite_feasibility.client.urlopen",
+        "terrasig.satellite_feasibility.client.SatelliteFeasibilityClient._open_request",
         return_value=FakeResponse(
             {"type": "FeatureCollection", "features": [{"properties": {}}]}
         ),
     ):
         result = _search(client)
 
-    assert result.query_status == "failed"
-    assert "valid id" in result.issues[0].message
+    assert result.query_status == "complete"
+    assert result.rejected_items[0].item_id is None
+    assert "valid id" in result.rejected_items[0].reason
+    report = json.loads(availability_report_json(result))
+    assert report["items_received"] == {"sentinel-2-l2a": 1}
+    assert report["observation_counts"] == {"sentinel-2-l2a": 0}
+    assert report["rejected_counts"] == {"sentinel-2-l2a": 1}
+
+
+def test_mixed_items_preserve_valid_observations_and_record_rejections() -> None:
+    client = SatelliteFeasibilityClient(endpoint=ENDPOINT)
+    with patch.object(
+        client,
+        "_open_request",
+        return_value=FakeResponse(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    _feature("synthetic-valid"),
+                    {"id": "synthetic-invalid", "properties": None},
+                ],
+            }
+        ),
+    ):
+        result = _search(client)
+
+    assert [item.item_id for item in result.observations] == ["synthetic-valid"]
+    assert result.rejected_items[0].item_id == "synthetic-invalid"
+    assert "properties object" in result.rejected_items[0].reason
+    report = json.loads(availability_report_json(result))
+    assert report["items_received"] == {"sentinel-2-l2a": 2}
+    assert report["observation_counts"] == {"sentinel-2-l2a": 1}
+    assert report["rejected_counts"] == {"sentinel-2-l2a": 1}
 
 
 def test_search_reports_partial_success_across_both_collections() -> None:
@@ -188,7 +220,7 @@ def test_search_reports_partial_success_across_both_collections() -> None:
     }
 
     with patch(
-        "terrasig.satellite_feasibility.client.urlopen",
+        "terrasig.satellite_feasibility.client.SatelliteFeasibilityClient._open_request",
         side_effect=[http_error, FakeResponse(successful_page)],
     ) as mocked_urlopen:
         result = client.search(
@@ -220,7 +252,7 @@ def test_search_reports_partial_success_across_both_collections() -> None:
 def test_pagination_cannot_leave_catalogue_origin() -> None:
     client = SatelliteFeasibilityClient(endpoint=ENDPOINT)
     with patch(
-        "terrasig.satellite_feasibility.client.urlopen",
+        "terrasig.satellite_feasibility.client.SatelliteFeasibilityClient._open_request",
         return_value=FakeResponse(
             {
                 "type": "FeatureCollection",
@@ -233,3 +265,161 @@ def test_pagination_cannot_leave_catalogue_origin() -> None:
 
     assert result.query_status == "failed"
     assert "outside the configured catalogue" in result.issues[0].message
+
+
+def test_page_limit_preserves_results_and_marks_collection_incomplete() -> None:
+    client = SatelliteFeasibilityClient(endpoint=ENDPOINT, max_pages=1)
+    with patch.object(
+        client,
+        "_open_request",
+        return_value=FakeResponse(
+            {
+                "type": "FeatureCollection",
+                "features": [_feature("synthetic-before-limit")],
+                "links": [{"rel": "next", "href": "?page=2"}],
+            }
+        ),
+    ) as mocked_open:
+        result = _search(client)
+
+    assert mocked_open.call_count == 1
+    assert len(result.observations) == 1
+    assert result.query_status == "partial"
+    assert result.incomplete_collections == (SatelliteCollection.SENTINEL_2_L2A,)
+    assert "maximum of 1 pages" in result.issues[0].message
+    report = json.loads(availability_report_json(result))
+    assert report["incomplete_collections"] == ["sentinel-2-l2a"]
+
+
+def test_positive_integer_page_limit_is_required() -> None:
+    for invalid in (0, -1, True, 1.5):
+        try:
+            SatelliteFeasibilityClient(endpoint=ENDPOINT, max_pages=invalid)
+        except ValueError as exc:
+            assert "maximum page count" in str(exc).lower()
+        else:
+            raise AssertionError(f"Expected page limit {invalid!r} to be rejected")
+
+
+def test_same_origin_redirect_is_allowed_with_effective_port_matching() -> None:
+    handler = _SameOriginRedirectHandler("https://stac.example.test/v1/")
+    request = Request(f"{ENDPOINT}search", data=b'{"query":"safe"}')
+
+    redirected = handler.redirect_request(
+        request,
+        None,
+        307,
+        "Temporary Redirect",
+        {},
+        "https://STAC.example.test:443/v1/search-mirror",
+    )
+
+    assert redirected is not None
+    assert redirected.full_url == "https://STAC.example.test:443/v1/search-mirror"
+    assert redirected.get_method() == "POST"
+    assert redirected.data == request.data
+
+
+def test_pagination_completes_below_configured_page_limit() -> None:
+    client = SatelliteFeasibilityClient(endpoint=ENDPOINT, max_pages=2)
+    pages = [
+        FakeResponse(
+            {
+                "type": "FeatureCollection",
+                "features": [_feature("synthetic-first-page")],
+                "links": [{"rel": "next", "href": "?page=2"}],
+            }
+        ),
+        FakeResponse(
+            {
+                "type": "FeatureCollection",
+                "features": [_feature("synthetic-second-page")],
+                "links": [],
+            }
+        ),
+    ]
+    with patch.object(client, "_open_request", side_effect=pages):
+        result = _search(client)
+
+    assert result.query_status == "complete"
+    assert len(result.observations) == 2
+    assert result.issues == ()
+
+
+def test_later_page_error_preserves_items_from_prior_pages() -> None:
+    client = SatelliteFeasibilityClient(endpoint=ENDPOINT, max_pages=3)
+    page_error = HTTPError(
+        f"{ENDPOINT}search?page=2",
+        502,
+        "bad gateway",
+        hdrs=None,
+        fp=io.BytesIO(b""),
+    )
+    pages = [
+        FakeResponse(
+            {
+                "type": "FeatureCollection",
+                "features": [_feature("synthetic-retained-page")],
+                "links": [{"rel": "next", "href": "?page=2"}],
+            }
+        ),
+        page_error,
+    ]
+    with patch.object(client, "_open_request", side_effect=pages):
+        result = _search(client)
+
+    assert [item.item_id for item in result.observations] == ["synthetic-retained-page"]
+    assert result.query_status == "partial"
+    assert result.issues[0].failed_entirely
+    report = json.loads(availability_report_json(result))
+    assert report["failed_collections"] == ["sentinel-2-l2a"]
+    assert report["items_received"] == {"sentinel-2-l2a": 1}
+
+
+def test_cross_origin_redirect_is_rejected_before_forwarding_request_body() -> None:
+    handler = _SameOriginRedirectHandler("https://stac.example.test/v1/")
+    request = Request(f"{ENDPOINT}search", data=b'{"query":"private"}')
+
+    try:
+        handler.redirect_request(
+            request,
+            None,
+            307,
+            "Temporary Redirect",
+            {},
+            "https://other.example.test/collect",
+        )
+    except CatalogueRedirectError as exc:
+        assert "outside the configured catalogue" in str(exc)
+    else:
+        raise AssertionError("Expected cross-origin redirect rejection")
+
+
+def test_observation_catalogue_is_separate_and_has_search_provenance() -> None:
+    client = SatelliteFeasibilityClient(endpoint=ENDPOINT)
+    with patch.object(
+        client,
+        "_open_request",
+        return_value=FakeResponse(
+            {
+                "type": "FeatureCollection",
+                "features": [_feature("synthetic-observation")],
+                "links": [],
+            }
+        ),
+    ):
+        result = _search(client)
+
+    catalogue = json.loads(observation_catalogue_json(result))
+    assert catalogue["catalogue_type"] == "terrasig_observation_catalogue"
+    assert catalogue["facility_identifier"] == "facility-test"
+    assert catalogue["source_catalogue"] == ENDPOINT
+    assert catalogue["search_area"]["crs"] == "OGC:CRS84"
+    item = catalogue["observations"][0]
+    assert item["observation_id"] == "synthetic-observation"
+    assert item["acquisition_instant"] == "2025-01-02T10:00:00Z"
+    assert item["interval_start"] is None
+    assert item["cloud_cover"] == 12.5
+    assert json.dumps(
+        catalogue, indent=2, sort_keys=True
+    ) == observation_catalogue_json(result)

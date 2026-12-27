@@ -2,21 +2,28 @@
 
 import json
 import math
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import (
+    HTTPRedirectHandler,
+    Request,
+    build_opener,
+)
 
 from terrasig.satellite_feasibility.constants import DEFAULT_STAC_ENDPOINT
 from terrasig.satellite_feasibility.errors import (
     CatalogueError,
     CatalogueHTTPError,
+    CatalogueRedirectError,
     CatalogueRequestError,
     MalformedCatalogueResponseError,
 )
 from terrasig.satellite_feasibility.models import (
     ObservationRecord,
+    RejectedItem,
     SatelliteCollection,
     SearchIssue,
     SearchRequest,
@@ -30,6 +37,80 @@ from terrasig.satellite_feasibility.validation import (
     validate_search_request,
 )
 
+DEFAULT_MAX_PAGES = 100
+
+
+def _origin(url: str) -> tuple[str, str, int]:
+    """Return a normalized HTTP origin, including the scheme's default port."""
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("URL must have an HTTP or HTTPS origin.")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("URL contains an invalid port.") from exc
+    return (
+        parsed.scheme.lower(),
+        parsed.hostname.lower(),
+        port if port is not None else (443 if parsed.scheme.lower() == "https" else 80),
+    )
+
+
+class _SameOriginRedirectHandler(HTTPRedirectHandler):
+    """Allow redirects only within the configured STAC endpoint origin."""
+
+    def __init__(self, endpoint: str) -> None:
+        super().__init__()
+        self.endpoint_origin = _origin(endpoint)
+
+    def redirect_request(
+        self,
+        req: Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> Request | None:
+        try:
+            target = urlsplit(newurl)
+            if target.username is not None or target.password is not None:
+                raise CatalogueRedirectError(
+                    "STAC API redirect target must not contain URL credentials."
+                )
+            target_origin = _origin(newurl)
+        except CatalogueRedirectError:
+            raise
+        except ValueError as exc:
+            raise CatalogueRedirectError(
+                "STAC API redirect target is not a valid HTTP origin."
+            ) from exc
+        if target_origin != self.endpoint_origin:
+            raise CatalogueRedirectError(
+                "STAC API attempted to redirect outside the configured catalogue."
+            )
+        if code in (307, 308):
+            return Request(
+                newurl,
+                data=req.data,
+                headers=dict(req.header_items()),
+                origin_req_host=req.origin_req_host,
+                unverifiable=True,
+                method=req.get_method(),
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+@dataclass
+class _CollectionOutcome:
+    """Internal complete or partial outcome for one requested collection."""
+
+    observations: list[ObservationRecord] = field(default_factory=list)
+    rejected_items: list[RejectedItem] = field(default_factory=list)
+    items_received: int = 0
+    issue: SearchIssue | None = None
+    complete: bool = True
+
 
 class SatelliteFeasibilityClient:
     """Search public Sentinel STAC collections without downloading imagery."""
@@ -40,11 +121,12 @@ class SatelliteFeasibilityClient:
         timeout: float = 30.0,
         endpoint: str = DEFAULT_STAC_ENDPOINT,
         page_size: int = 100,
+        max_pages: int = DEFAULT_MAX_PAGES,
     ) -> None:
         """Create a client with configurable request timeout and page size."""
         if (
             isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
+            or not isinstance(timeout, int | float)
             or not math.isfinite(float(timeout))
             or timeout <= 0
         ):
@@ -58,16 +140,27 @@ class SatelliteFeasibilityClient:
             or endpoint_parts.password is not None
         ):
             raise ValueError("STAC endpoint must be an HTTP or HTTPS URL.")
+        try:
+            _origin(endpoint)
+        except ValueError as exc:
+            raise ValueError("STAC endpoint must have a valid HTTP origin.") from exc
         if (
             isinstance(page_size, bool)
             or not isinstance(page_size, int)
             or page_size < 1
         ):
             raise ValueError("Page size must be a positive integer.")
+        if (
+            isinstance(max_pages, bool)
+            or not isinstance(max_pages, int)
+            or max_pages < 1
+        ):
+            raise ValueError("Maximum page count must be a positive integer.")
 
         self.timeout = float(timeout)
         self.endpoint = endpoint.rstrip("/") + "/"
         self.page_size = page_size
+        self.max_pages = max_pages
 
     def search(
         self,
@@ -94,22 +187,21 @@ class SatelliteFeasibilityClient:
         observations: list[ObservationRecord] = []
         successful: list[SatelliteCollection] = []
         issues: list[SearchIssue] = []
+        rejected_items: list[RejectedItem] = []
+        items_received: dict[str, int] = {}
+        incomplete: list[SatelliteCollection] = []
 
         for selected_collection in request.collections:
-            try:
-                collection_observations = self._search_collection(
-                    request, selected_collection
-                )
-            except CatalogueError as exc:
-                issues.append(
-                    SearchIssue(
-                        collection=selected_collection.value,
-                        message=str(exc),
-                    )
-                )
-            else:
+            outcome = self._search_collection(request, selected_collection)
+            observations.extend(outcome.observations)
+            rejected_items.extend(outcome.rejected_items)
+            items_received[selected_collection.value] = outcome.items_received
+            if outcome.issue is not None:
+                issues.append(outcome.issue)
+            if outcome.complete:
                 successful.append(selected_collection)
-                observations.extend(collection_observations)
+            elif not outcome.issue or not outcome.issue.failed_entirely:
+                incomplete.append(selected_collection)
 
         return SearchResult(
             request=request,
@@ -118,11 +210,14 @@ class SatelliteFeasibilityClient:
             issues=tuple(issues),
             query_timestamp=timestamp,
             source_endpoint=self.endpoint,
+            rejected_items=tuple(rejected_items),
+            items_received=items_received,
+            incomplete_collections=tuple(incomplete),
         )
 
     def _search_collection(
         self, search_request: SearchRequest, collection: SatelliteCollection
-    ) -> list[ObservationRecord]:
+    ) -> _CollectionOutcome:
         """Fetch all pages and normalize items for one collection."""
         search_url = urljoin(self.endpoint, "search")
         payload: dict[str, Any] = {
@@ -137,7 +232,8 @@ class SatelliteFeasibilityClient:
         page_method = "POST"
         page_body: dict[str, Any] | None = payload
         visited: set[tuple[str, str, str]] = set()
-        observations: list[ObservationRecord] = []
+        outcome = _CollectionOutcome()
+        page_count = 0
 
         while True:
             page_key = (
@@ -146,44 +242,112 @@ class SatelliteFeasibilityClient:
                 json.dumps(page_body, sort_keys=True) if page_body is not None else "",
             )
             if page_key in visited:
-                raise MalformedCatalogueResponseError(
-                    "STAC pagination returned a repeated page URL."
+                outcome.issue = SearchIssue(
+                    collection.value,
+                    "STAC pagination returned a repeated page request.",
                 )
+                outcome.complete = False
+                return outcome
             visited.add(page_key)
-            page = self._request_page(page_url, page_method, page_body)
-            features = page.get("features")
-            if not isinstance(features, list):
-                raise MalformedCatalogueResponseError(
-                    "STAC search response must contain a features array."
+            try:
+                page = self._request_page(page_url, page_method, page_body)
+                if page.get("type") != "FeatureCollection":
+                    raise MalformedCatalogueResponseError(
+                        "STAC search response type must be FeatureCollection."
+                    )
+                features = page.get("features")
+                if not isinstance(features, list):
+                    raise MalformedCatalogueResponseError(
+                        "STAC search response must contain a features array."
+                    )
+                page_count += 1
+                for feature in features:
+                    outcome.items_received += 1
+                    try:
+                        observation = normalize_feature(
+                            feature, collection, self.endpoint
+                        )
+                    except MalformedCatalogueResponseError as exc:
+                        raw_item_id = (
+                            feature.get("id") if isinstance(feature, dict) else None
+                        )
+                        rejected_item_id = (
+                            raw_item_id
+                            if isinstance(raw_item_id, str) and raw_item_id.strip()
+                            else None
+                        )
+                        outcome.rejected_items.append(
+                            RejectedItem(
+                                item_id=rejected_item_id,
+                                collection=collection.value,
+                                reason=str(exc),
+                            )
+                        )
+                    else:
+                        outcome.observations.append(observation)
+                next_link = self._next_link(page)
+            except CatalogueError as exc:
+                outcome.issue = SearchIssue(
+                    collection=collection.value,
+                    message=str(exc),
+                    failed_entirely=True,
                 )
-            observations.extend(
-                normalize_feature(feature, collection, self.endpoint)
-                for feature in features
-            )
-
-            next_link = self._next_link(page)
+                outcome.complete = False
+                return outcome
             if next_link is None:
-                return observations
+                return outcome
+
+            if page_count >= self.max_pages:
+                outcome.issue = SearchIssue(
+                    collection=collection.value,
+                    message=(
+                        f"Pagination stopped at the configured maximum of "
+                        f"{self.max_pages} pages; additional results may exist."
+                    ),
+                    failed_entirely=False,
+                )
+                outcome.complete = False
+                return outcome
 
             href = next_link.get("href")
             if not isinstance(href, str) or not href:
-                raise MalformedCatalogueResponseError(
-                    "STAC pagination link is missing a valid href."
+                outcome.issue = SearchIssue(
+                    collection.value,
+                    "STAC pagination link is missing a valid href.",
+                    failed_entirely=True,
                 )
-            next_url = urljoin(page_url, href)
-            self._validate_page_url(next_url)
-            method = next_link.get("method", "GET")
-            if not isinstance(method, str) or method.upper() not in ("GET", "POST"):
-                raise MalformedCatalogueResponseError(
-                    f"Unsupported STAC pagination method: {method!r}."
+                outcome.complete = False
+                return outcome
+            try:
+                next_url = urljoin(page_url, href)
+                self._validate_page_url(next_url)
+                method = next_link.get("method", "GET")
+                if not isinstance(method, str) or method.upper() not in (
+                    "GET",
+                    "POST",
+                ):
+                    raise MalformedCatalogueResponseError(
+                        f"Unsupported STAC pagination method: {method!r}."
+                    )
+            except (MalformedCatalogueResponseError, ValueError) as exc:
+                outcome.issue = SearchIssue(
+                    collection.value,
+                    str(exc),
+                    failed_entirely=True,
                 )
+                outcome.complete = False
+                return outcome
             page_method = method.upper()
             if page_method == "POST":
                 next_body = next_link.get("body", page_body)
                 if not isinstance(next_body, dict):
-                    raise MalformedCatalogueResponseError(
-                        "STAC POST pagination link body must be an object."
+                    outcome.issue = SearchIssue(
+                        collection.value,
+                        "STAC POST pagination link body must be an object.",
+                        failed_entirely=True,
                     )
+                    outcome.complete = False
+                    return outcome
                 page_body = next_body
             else:
                 page_body = None
@@ -204,16 +368,18 @@ class SatelliteFeasibilityClient:
             method=method,
         )
         try:
-            with urlopen(request, timeout=self.timeout) as response:
+            with self._open_request(request) as response:
                 raw_response = response.read()
         except HTTPError as exc:
             reason = str(exc.reason or "request failed")
             raise CatalogueHTTPError(exc.code, reason) from exc
         except (URLError, TimeoutError, OSError) as exc:
             raise CatalogueRequestError(f"Unable to contact STAC API: {exc}") from exc
+        except CatalogueError:
+            raise
 
         try:
-            parsed = json.loads(raw_response)
+            parsed = json.loads(raw_response, parse_constant=self._reject_json_constant)
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise MalformedCatalogueResponseError(
                 "STAC API response was not valid JSON."
@@ -223,6 +389,18 @@ class SatelliteFeasibilityClient:
                 "STAC API response must be a JSON object."
             )
         return parsed
+
+    @staticmethod
+    def _reject_json_constant(value: str) -> None:
+        """Reject JavaScript non-finite constants, which are not valid JSON."""
+        raise MalformedCatalogueResponseError(
+            f"STAC API response contains invalid JSON constant {value!r}."
+        )
+
+    def _open_request(self, request: Request) -> Any:
+        """Open a request with cross-origin redirects disabled."""
+        opener = build_opener(_SameOriginRedirectHandler(self.endpoint))
+        return opener.open(request, timeout=self.timeout)
 
     @staticmethod
     def _next_link(page: dict[str, Any]) -> dict[str, Any] | None:
@@ -243,14 +421,19 @@ class SatelliteFeasibilityClient:
 
     def _validate_page_url(self, url: str) -> None:
         """Restrict pagination to the configured catalogue origin."""
-        endpoint = urlsplit(self.endpoint)
-        page = urlsplit(url)
-        if (
-            page.scheme != endpoint.scheme
-            or page.netloc != endpoint.netloc
-            or page.username is not None
-            or page.password is not None
-        ):
+        try:
+            page = urlsplit(url)
+            if page.username is not None or page.password is not None:
+                raise MalformedCatalogueResponseError(
+                    "STAC pagination link points outside the configured catalogue."
+                )
+            if _origin(url) != _origin(self.endpoint):
+                raise MalformedCatalogueResponseError(
+                    "STAC pagination link points outside the configured catalogue."
+                )
+        except MalformedCatalogueResponseError:
+            raise
+        except ValueError as exc:
             raise MalformedCatalogueResponseError(
-                "STAC pagination link points outside the configured catalogue."
-            )
+                "STAC pagination link has an invalid catalogue origin."
+            ) from exc

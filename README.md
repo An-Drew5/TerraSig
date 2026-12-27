@@ -60,6 +60,7 @@ from terrasig.satellite_feasibility import (
     SatelliteCollection,
     SatelliteFeasibilityClient,
     availability_report_json,
+    observation_catalogue_json,
 )
 
 client = SatelliteFeasibilityClient(timeout=20)
@@ -75,11 +76,30 @@ result = client.search(
     ],
 )
 print(availability_report_json(result))
+print(observation_catalogue_json(result))
 ```
 
-The search performs STAC metadata queries only. A complete catalogue response
-means the requested searches completed, not that any imagery is suitable for
-measuring tank inventory. Sentinel-1 radar and Sentinel-2 optical observations
-have different characteristics; Sentinel-2 cloud cover is not a radar-quality
-metric. Catalogue coverage over a bounding box also does not establish that a
-terminal is fully covered or representative of all Cushing storage.
+The **availability summary** is a compact per-collection report: normalized
+observation counts (`observation_counts` / `normalized_counts`) and instant
+dates, items received, rejected-item counts and
+reasons, failed collections, incomplete collections, errors, and query status.
+`complete` means the requested catalogue pages completed; it does not mean all
+returned items were valid. `partial` indicates retained results with an
+incomplete collection, a completed collection alongside a failed collection,
+or results retained before a collection failed. `failed` means no collection
+search completed and no observations or rejections were retained.
+
+The **observation catalogue** is a separate, provenance-rich export of each
+normalized STAC item, including temporal instant or interval metadata, geometry,
+bounding box, platform, applicable cloud cover, and processing properties.
+Missing metadata remains null. Rejected items appear in the summary with their
+item ID when available and a reason; they are not emitted as observations.
+
+The search performs STAC metadata queries only. Metadata availability is not
+proof that imagery is suitable for measuring tank inventory. Sentinel-1 radar
+and Sentinel-2 optical observations have different characteristics;
+Sentinel-2 cloud cover is not a radar-quality metric. Catalogue coverage over
+a bounding box does not establish that a terminal is fully covered or
+representative of all Cushing storage. Tank fill-level detection and inventory
+calculation are not implemented. Bounding boxes that cross the antimeridian
+are not supported.
