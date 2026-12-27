@@ -5,9 +5,10 @@ commodity markets. Its initial research question is whether satellite-derived
 observations around Cushing, Oklahoma, can provide useful information about
 crude oil storage and supply conditions.
 
-This repository contains the project foundation only. It does not process
-satellite imagery, include fabricated observations, or claim that external data
-APIs are operational.
+The first functional module searches the public Copernicus Data Space STAC
+catalogue for Sentinel-1 GRD and Sentinel-2 L2A item metadata. It does not
+download or process imagery, include fabricated observations, or infer a
+facility boundary from its identifier.
 
 ## Project structure
 
@@ -47,3 +48,38 @@ ruff format --check .
 
 See [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) for scope and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 for the initial data architecture.
+
+## Satellite catalogue availability search
+
+Supply a WGS84 bounding box in west, south, east, north order and the actual
+date range of interest. The facility identifier is only included in the report;
+the module does not look up facility boundaries.
+
+```python
+from terrasig.satellite_feasibility import (
+    SatelliteCollection,
+    SatelliteFeasibilityClient,
+    availability_report_json,
+)
+
+client = SatelliteFeasibilityClient(timeout=20)
+# Get this bbox from an authoritative facility or area-of-interest source.
+result = client.search(
+    facility_identifier="facility-identifier",
+    bbox_wgs84=your_authoritative_wgs84_bbox,
+    start_date="2025-01-01",
+    end_date="2025-01-31",
+    collection=[
+        SatelliteCollection.SENTINEL_1_GRD,
+        SatelliteCollection.SENTINEL_2_L2A,
+    ],
+)
+print(availability_report_json(result))
+```
+
+The search performs STAC metadata queries only. A complete catalogue response
+means the requested searches completed, not that any imagery is suitable for
+measuring tank inventory. Sentinel-1 radar and Sentinel-2 optical observations
+have different characteristics; Sentinel-2 cloud cover is not a radar-quality
+metric. Catalogue coverage over a bounding box also does not establish that a
+terminal is fully covered or representative of all Cushing storage.
