@@ -406,6 +406,38 @@ def test_later_page_error_preserves_items_from_prior_pages() -> None:
     assert report["pages_retrieved"] == {"sentinel-2-l2a": 1}
 
 
+def test_malformed_later_page_preserves_results_and_marks_incomplete() -> None:
+    client = SatelliteFeasibilityClient(endpoint=ENDPOINT, max_pages=3)
+    pages = [
+        FakeResponse(
+            {
+                "type": "FeatureCollection",
+                "features": [_feature("synthetic-before-malformed-page")],
+                "links": [{"rel": "next", "href": "?page=2"}],
+            }
+        ),
+        FakeResponse({"type": "FeatureCollection"}),
+    ]
+    with patch.object(client, "_open_request", side_effect=pages):
+        result = _search(client)
+
+    assert [item.item_id for item in result.observations] == [
+        "synthetic-before-malformed-page"
+    ]
+    assert result.query_status == "partial"
+    assert result.issues[0].failed_entirely is False
+    assert result.successful_collections == ()
+    assert result.incomplete_collections == (SatelliteCollection.SENTINEL_2_L2A,)
+    assert result.pages_retrieved == {"sentinel-2-l2a": 1}
+    assert result.items_received == {"sentinel-2-l2a": 1}
+
+    report = json.loads(availability_report_json(result))
+    assert report["failed_collections"] == []
+    assert report["incomplete_collections"] == ["sentinel-2-l2a"]
+    assert report["pages_retrieved"] == {"sentinel-2-l2a": 1}
+    assert report["items_received"] == {"sentinel-2-l2a": 1}
+
+
 def test_duplicate_items_across_pages_are_recorded_and_not_counted_twice() -> None:
     client = SatelliteFeasibilityClient(endpoint=ENDPOINT, max_pages=2)
     pages = [
