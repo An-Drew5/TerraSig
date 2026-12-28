@@ -3,6 +3,7 @@
 import json
 import re
 import warnings
+from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import date, datetime
 from enum import StrEnum
@@ -97,19 +98,22 @@ class FacilityRepository:
                 PossibleDuplicateFacilityWarning,
                 stacklevel=2,
             )
-        self._facilities[facility.facility_id] = facility
-        return facility
+        stored_facility = deepcopy(facility)
+        self._facilities[facility.facility_id] = stored_facility
+        return deepcopy(stored_facility)
 
     def get_facility(self, facility_id: str) -> Facility:
         """Retrieve a facility by its stable identifier."""
         try:
-            return self._facilities[facility_id]
+            return deepcopy(self._facilities[facility_id])
         except KeyError as exc:
             raise KeyError(f"Unknown facility ID {facility_id!r}.") from exc
 
     def list_facilities(self) -> tuple[Facility, ...]:
         """Return facilities in deterministic ID order."""
-        return tuple(self._facilities[key] for key in sorted(self._facilities))
+        return tuple(
+            deepcopy(self._facilities[key]) for key in sorted(self._facilities)
+        )
 
     def add_source(self, source: FacilitySource) -> FacilitySource:
         """Append a source record and attach its ID to the facility record."""
@@ -123,18 +127,19 @@ class FacilityRepository:
                 f"Source {source.source_id!r} references unknown facility "
                 f"{source.facility_id!r}."
             )
-        self._sources[source.source_id] = source
+        stored_source = deepcopy(source)
+        self._sources[source.source_id] = stored_source
         facility = self._facilities[source.facility_id]
         self._facilities[source.facility_id] = replace(
             facility,
             source_ids=(*facility.source_ids, source.source_id),
         )
-        return source
+        return deepcopy(stored_source)
 
     def get_source(self, source_id: str) -> FacilitySource:
         """Retrieve one evidence record by identifier."""
         try:
-            return self._sources[source_id]
+            return deepcopy(self._sources[source_id])
         except KeyError as exc:
             raise KeyError(f"Unknown source ID {source_id!r}.") from exc
 
@@ -142,13 +147,13 @@ class FacilityRepository:
         """Return linked evidence records in deterministic ID order."""
         self.get_facility(facility_id)
         return tuple(
-            self._sources[source_id]
+            deepcopy(self._sources[source_id])
             for source_id in sorted(self._facilities[facility_id].source_ids)
         )
 
     def list_sources(self) -> tuple[FacilitySource, ...]:
         """Return all evidence records in deterministic ID order."""
-        return tuple(self._sources[key] for key in sorted(self._sources))
+        return tuple(deepcopy(self._sources[key]) for key in sorted(self._sources))
 
     def find_possible_duplicates(self, facility: Facility) -> tuple[str, ...]:
         """Find likely duplicate names/addresses without merging any records."""

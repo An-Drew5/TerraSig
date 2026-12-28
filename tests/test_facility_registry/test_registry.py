@@ -183,6 +183,49 @@ def test_unknown_capacity_remains_null_in_registry_export() -> None:
     assert exported["facilities"][0]["capacity_scope"] is None
 
 
+def test_nested_geometry_is_isolated_from_callers_and_json_export() -> None:
+    repository = FacilityRepository()
+    geometry = {
+        "type": "Polygon",
+        "coordinates": [[[4.0, 51.0], [4.1, 51.0], [4.0, 51.0]]],
+    }
+    facility = _facility(geometry=geometry, geometry_source="official source")
+    added = repository.add_facility(facility)
+
+    geometry["coordinates"][0][0][0] = 100
+    facility.geometry["coordinates"][0][0][1] = 100
+    added.geometry["coordinates"][0][1][0] = 200
+    retrieved = repository.get_facility(facility.facility_id)
+    retrieved.geometry["coordinates"][0][2][0] = 300
+
+    expected = {
+        "type": "Polygon",
+        "coordinates": [[[4.0, 51.0], [4.1, 51.0], [4.0, 51.0]]],
+    }
+    assert repository.get_facility(facility.facility_id).geometry == expected
+    exported = json.loads(registry_json(repository))
+    assert exported["facilities"][0]["geometry"] == expected
+
+
+def test_nested_claim_value_is_isolated_from_callers_and_json_export() -> None:
+    repository = FacilityRepository()
+    repository.add_facility(_facility())
+    claim_value = {"capacity": {"value": 20, "unit": "m3"}, "source_note": ["a"]}
+    source = _source(claim_type=ClaimType.CAPACITY, claim_value=claim_value)
+    added = repository.add_source(source)
+
+    claim_value["capacity"]["value"] = 999
+    source.claim_value["source_note"].append("mutated")
+    added.claim_value["capacity"]["unit"] = "invented"
+    retrieved = repository.get_source(source.source_id)
+    retrieved.claim_value["source_note"].clear()
+
+    expected = {"capacity": {"value": 20, "unit": "m3"}, "source_note": ["a"]}
+    assert repository.get_source(source.source_id).claim_value == expected
+    exported = json.loads(registry_json(repository))
+    assert exported["sources"][0]["claim_value"] == expected
+
+
 def test_general_petroleum_does_not_infer_diesel_handling() -> None:
     facility = _facility(
         facility_type=FacilityType.MIXED_PETROLEUM,
@@ -222,6 +265,29 @@ def test_capacity_requires_unit_and_explicit_scope() -> None:
     FacilityRepository().add_facility(facility)
 
 
+@pytest.mark.parametrize(
+    "scope",
+    [
+        CapacityScope.TERMINAL,
+        CapacityScope.INDIVIDUAL_TANK,
+        CapacityScope.TANK_FARM,
+        CapacityScope.CONNECTED_TERMINAL_COMPLEX,
+    ],
+)
+def test_capacity_scope_is_preserved_without_inference(scope: CapacityScope) -> None:
+    facility = _facility(
+        published_capacity=1000,
+        capacity_unit="m3",
+        capacity_scope=scope,
+    )
+    repository = FacilityRepository()
+
+    repository.add_facility(facility)
+
+    assert repository.get_facility(facility.facility_id).capacity_scope is scope
+    assert repository.get_facility(facility.facility_id).capacity_scope is not None
+
+
 def test_quality_report_and_json_export_include_evidence_gaps() -> None:
     repository = FacilityRepository()
     repository.add_facility(_facility())
@@ -233,7 +299,74 @@ def test_quality_report_and_json_export_include_evidence_gaps() -> None:
     assert report["missing_boundaries"] == ["rotterdam-terminal-1"]
     assert report["missing_product_evidence"] == ["rotterdam-terminal-1"]
     assert report["missing_capacity_sources"] == ["rotterdam-terminal-1"]
+    assert report["verified_without_verified_evidence"] == []
+    assert report["confirmed_without_verified_product_evidence"] == []
     assert json.loads(registry_quality_report_json(repository)) == report
+
+
+def test_quality_report_flags_unsupported_verified_statuses_without_downgrading() -> (
+    None
+):
+    repository = FacilityRepository()
+    verified = _facility(
+        facility_id="verified-without-evidence",
+        facility_name="Verified Facility",
+        verification_status=VerificationStatus.VERIFIED,
+    )
+    confirmed = _facility(
+        facility_id="confirmed-without-product-source",
+        facility_name="Confirmed Facility",
+        product_evidence_status=ProductEvidenceStatus.CONFIRMED,
+    )
+    supported = _facility(
+        facility_id="verified-with-product-source",
+        facility_name="Supported Facility",
+        verification_status=VerificationStatus.VERIFIED,
+        product_evidence_status=ProductEvidenceStatus.CONFIRMED,
+    )
+    repository.add_facility(verified)
+    repository.add_facility(confirmed)
+    repository.add_facility(supported)
+    repository.add_source(
+        _source(
+            source_id="confirmed-but-only-location",
+            facility_id=confirmed.facility_id,
+            claim_type=ClaimType.LOCATION,
+            claim_value="Rotterdam",
+            verification_status=VerificationStatus.VERIFIED,
+        )
+    )
+    repository.add_source(
+        _source(
+            source_id="verified-product-source",
+            facility_id=supported.facility_id,
+            claim_type=ClaimType.PRODUCT,
+            claim_value="gasoil",
+            verification_status=VerificationStatus.VERIFIED,
+        )
+    )
+
+    report = build_registry_quality_report(repository)
+
+    assert report["verified_without_verified_evidence"] == ["verified-without-evidence"]
+    assert report["confirmed_without_verified_product_evidence"] == [
+        "confirmed-without-product-source"
+    ]
+    assert repository.get_facility(verified.facility_id).verification_status is (
+        VerificationStatus.VERIFIED
+    )
+    assert repository.get_facility(confirmed.facility_id).product_evidence_status is (
+        ProductEvidenceStatus.CONFIRMED
+    )
+    supported_report = build_registry_quality_report(repository)
+    assert (
+        "verified-with-product-source"
+        not in supported_report["verified_without_verified_evidence"]
+    )
+    assert (
+        "verified-with-product-source"
+        not in supported_report["confirmed_without_verified_product_evidence"]
+    )
 
 
 def test_verified_product_and_capacity_sources_resolve_quality_gaps() -> None:

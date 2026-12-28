@@ -51,6 +51,8 @@ class CapacityScope(StrEnum):
 
     TERMINAL = "terminal"
     INDIVIDUAL_TANK = "individual_tank"
+    TANK_FARM = "tank_farm"
+    CONNECTED_TERMINAL_COMPLEX = "connected_terminal_complex"
 
 
 @dataclass(frozen=True)

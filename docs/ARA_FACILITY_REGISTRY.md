@@ -16,13 +16,16 @@ the status of supplied leads, not verified registry data.
 optional coordinates and GeoJSON geometry, facility/product classifications,
 published capacity, tank count, operating and verification status, evidence
 IDs, and notes. Unknown facts remain null or empty. `CapacityScope` distinguishes
-terminal-wide figures from individual-tank figures; a capacity value requires
-both a unit and a scope. Tank count is a separate field.
+terminal, individual-tank, tank-farm, and connected-terminal-complex figures; a
+capacity value requires both a unit and an explicit scope. Scope is never
+inferred. Tank count is a separate field.
 
 `FacilitySource` records one claim and its source: source and facility IDs, claim
 type/value, source name/URL, publication date, access timestamp, confidence,
 verification status, and notes. Evidence is append-only: conflicting claims
 remain separate records and are never silently overwritten.
+Nested geometry and claim data are deep-copied when records enter or leave the
+repository, so caller mutations do not alter stored evidence or later exports.
 
 The standard-library `FacilityRepository` is in-memory. Callers must explicitly
 export JSON to persist registry state. It warns about likely duplicate names,
@@ -58,8 +61,11 @@ status.
 
 The quality report counts facilities by verification status and lists IDs with
 missing coordinates, boundaries, verified product evidence, or verified
-capacity sources. A missing value is a research gap, not an invitation to
-estimate it.
+capacity sources. It also reports facilities marked `verified` without linked
+verified evidence and facilities marked `confirmed` for product evidence without
+a verified `product` claim. These are reported as inconsistencies; the registry
+does not silently alter user-supplied statuses. A missing value is a research
+gap, not an invitation to estimate it.
 
 ## Supplied initial candidate leads
 

@@ -3,7 +3,11 @@
 import json
 from typing import Any
 
-from terrasig.facility_registry.models import ClaimType, VerificationStatus
+from terrasig.facility_registry.models import (
+    ClaimType,
+    ProductEvidenceStatus,
+    VerificationStatus,
+)
 from terrasig.facility_registry.repository import FacilityRepository
 
 
@@ -27,6 +31,8 @@ def build_registry_quality_report(repository: FacilityRepository) -> dict[str, A
     ]
     missing_product_evidence = []
     missing_capacity_sources = []
+    verified_without_verified_evidence = []
+    confirmed_without_verified_product_evidence = []
     for facility in facilities:
         sources = repository.sources_for_facility(facility.facility_id)
         verified_products = any(
@@ -43,6 +49,16 @@ def build_registry_quality_report(repository: FacilityRepository) -> dict[str, A
             missing_product_evidence.append(facility.facility_id)
         if not verified_capacity_source:
             missing_capacity_sources.append(facility.facility_id)
+        if facility.verification_status is VerificationStatus.VERIFIED and not any(
+            source.verification_status is VerificationStatus.VERIFIED
+            for source in sources
+        ):
+            verified_without_verified_evidence.append(facility.facility_id)
+        if (
+            facility.product_evidence_status is ProductEvidenceStatus.CONFIRMED
+            and not verified_products
+        ):
+            confirmed_without_verified_product_evidence.append(facility.facility_id)
 
     return {
         "facility_count": len(facilities),
@@ -51,6 +67,10 @@ def build_registry_quality_report(repository: FacilityRepository) -> dict[str, A
         "missing_boundaries": missing_boundaries,
         "missing_product_evidence": missing_product_evidence,
         "missing_capacity_sources": missing_capacity_sources,
+        "verified_without_verified_evidence": verified_without_verified_evidence,
+        "confirmed_without_verified_product_evidence": (
+            confirmed_without_verified_product_evidence
+        ),
     }
 
 
