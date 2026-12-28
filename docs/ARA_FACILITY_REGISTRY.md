@@ -6,9 +6,9 @@ This is an in-memory, evidence-management registry for candidate petroleum
 storage facilities. Its initial research focus is Rotterdam and physical
 diesel/gasoil supply research relevant to the ICE Low Sulphur Gasoil benchmark.
 It does not access the network, fetch imagery, infer facility boundaries,
-calculate inventories, or generate trading signals. The registry currently
-ships without pre-populated facility records; candidate information below is
-the status of supplied leads, not verified registry data.
+calculate inventories, or generate trading signals. The explicit
+`build_initial_rotterdam_registry()` seed builder returns two candidate records
+with source-specific evidence claims. Other leads below remain unseeded.
 
 ## Data model
 
@@ -67,21 +67,29 @@ a verified `product` claim. These are reported as inconsistencies; the registry
 does not silently alter user-supplied statuses. A missing value is a research
 gap, not an invitation to estimate it.
 
-## Supplied initial candidate leads
+## Initial Rotterdam seed
 
-No live requests were made while creating this module. The leads below are not
-seeded as verified facility records. Given URLs are references to inspect in a
-future sourced research session; supplied descriptions remain unverified until
-the source content is reviewed and recorded with its publication/access dates.
+`build_initial_rotterdam_registry()` creates a fresh repository containing the
+two records below. The source claims and URLs in the seed request are recorded
+as `verified` evidence at the claim level; both facilities remain `candidate`.
+The builder makes no network requests and does not independently re-fetch the
+pages. It does not invent access timestamps; those remain null where none were
+provided. The only supplied publication date is the provincial notice date.
 
-| Candidate | Current status | Supplied lead | Important unknowns |
+| Facility | Facility status | Source-backed facts recorded | Limits and unknowns |
 |---|---|---|---|
-| Service Terminal Rotterdam | Candidate; claims unverified | Brief identifies Botlek, two tank parks, 240,000 cbm and Gas Oil/Fuel Oil/Biofuels; [official tank-storage page](https://serviceterminal.com/tank-storage) supplied | Exact applicable capacity scope/date, facility coordinates/boundary, tank count, source publication date, and independently confirmed products |
-| Vopak Terminal Laurenshaven | Candidate; claims unverified | Brief identifies gasoil/diesel and middle-distillate specialization and connection to Vopak Europoort; [official terminal page](https://www.vopak.com/terminals/vopak-terminal-laurenshaven-rotterdam?language_content_entity=en) supplied | Coordinates/boundary, capacity/tank count, source publication date, and connection/overlap/ownership implications |
-| Gulf Oil Benelux | Candidate only; exact Rotterdam site unverified | [Gulf Oil Benelux site](https://gulfoilterminal.com/) supplied | Exact site identity, whether capacity/tank counts apply to that site or a wider operation, products, coordinates, source publication date |
-| Vopak Terminal Europoort | Candidate; broad petroleum lead unverified | [Official terminal page](https://www.vopak.com/terminals/vopak-terminal-europoort-rotterdam) supplied | Product-by-terminal/tank evidence (diesel must not be assumed), coordinates/boundary, capacity/tank count, date |
-| VTTI Amsterdam | Future ARA candidate; unverified | No source URL was supplied | Suitable official source, diesel/gasoil product evidence, exact facility identity, coordinates/boundary, capacity/tank count |
+| Service Terminal Rotterdam (`rotterdam_str`; alternative name `STR`) | Candidate | Official pages supplied for tank storage, contact, and company information support Gas Oil, Fuel Oil, Biofuels, the legal entity/address, and an overall 240,000 m3 storage figure. The capacity is recorded at `terminal` scope. | The 240,000 m3 figure covers terminal product operations and is not diesel-only capacity. Two tank parks are not a tank count. Coordinates, boundary, tank count, capacity as-of date, source publication dates, and access timestamps are unknown. |
+| Vopak Terminal Laurenshaven (`rotterdam_vopak_laurenshaven`) | Candidate | Supplied Vopak pages support gasoil/diesel and middle-distillate handling, the terminal address, and Vopak Terminal Europoort as owner/operator; the terminal is described as directly connected to Europoort. | No coordinates, boundary, tank count, or reconciled current operating capacity is recorded. The provincial notice's 925,000 m3 is retained as a separate capacity claim for a permitted installation, not as the facility's reconciled capacity. The notice identifies Vopak Terminal Laurenshaven B.V. as applicant, distinct from the recorded operator. Connection/overlap and independent-facility treatment require further review. |
 
-No coordinates, boundaries, tank counts, or unverified capacity values are
-loaded into registry records. Connected terminals and common operators require
-overlap and ownership review before they are treated as independent facilities.
+STR's 240,000 m3 source claim is explicitly multi-product and not diesel-only.
+Laurenshaven's 925,000 m3 permit figure is not reconciled with current
+operational capacity; no competing capacity claim is silently overwritten.
+Neither figure should be used as an estimate of diesel inventory or tank-level
+contents.
+
+Other leads remain unseeded and unverified: Gulf Oil Benelux (exact Rotterdam
+site and site-specific capacity/tank counts unresolved), Vopak Terminal
+Europoort (diesel handling must not be assumed for every tank), and VTTI
+Amsterdam (future ARA expansion candidate). Connected facilities and shared
+operators require overlap and ownership review before being counted as
+independent facilities. No coordinates, boundaries, or tank counts are seeded.

@@ -1,5 +1,6 @@
 """Evidence-backed registry for petroleum storage facilities."""
 
+from terrasig.facility_registry.ara_seed import build_initial_rotterdam_registry
 from terrasig.facility_registry.models import (
     CapacityScope,
     ClaimType,
@@ -38,6 +39,7 @@ __all__ = [
     "UnknownFacilityError",
     "VerificationStatus",
     "build_registry_quality_report",
+    "build_initial_rotterdam_registry",
     "registry_json",
     "registry_quality_report_json",
 ]
