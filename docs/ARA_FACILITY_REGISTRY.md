@@ -37,8 +37,10 @@ records automatically.
 Status values are `verified`, `candidate`, `unverified`, and `rejected`.
 Product evidence is `confirmed`, `partial`, or `unverified`. Facility classes
 are `refined_products`, `crude_oil`, `mixed_petroleum`, `chemicals`, and
-`other`. Claim types are `operator`, `location`, `geometry`, `product`,
-`capacity`, `tank_count`, `operating_status`, and `ownership`.
+`other`. Claim types are `operator`, `permit_applicant`, `location`, `geometry`, `product`,
+`capacity`, `tank_count`, `operating_status`, and `ownership`. Permit
+applicants are recorded separately from facility operators and owners; naming
+an entity as a permit applicant does not establish it as either.
 
 Every evidence record requires a syntactically valid HTTP(S) source URL. The
 registry does not fetch or verify that URL. Unknown publication dates and access

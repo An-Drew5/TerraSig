@@ -297,7 +297,7 @@ def build_initial_rotterdam_registry() -> FacilityRepository:
         _source(
             source_id="src_rotterdam_vopak_laurenshaven_permit_applicant",
             facility_id=laurenshaven.facility_id,
-            claim_type=ClaimType.OPERATOR,
+            claim_type=ClaimType.PERMIT_APPLICANT,
             claim_value="Vopak Terminal Laurenshaven B.V. (permit applicant)",
             source_name="Provincial permit notice",
             source_url=_PROVINCIAL_NOTICE_URL,

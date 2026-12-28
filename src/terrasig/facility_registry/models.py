@@ -44,6 +44,7 @@ class ClaimType(StrEnum):
     TANK_COUNT = "tank_count"
     OPERATING_STATUS = "operating_status"
     OWNERSHIP = "ownership"
+    PERMIT_APPLICANT = "permit_applicant"
 
 
 class CapacityScope(StrEnum):

@@ -119,6 +119,32 @@ def test_laurenshaven_permit_capacity_is_not_reconciled() -> None:
     assert facility.geometry is None
 
 
+def test_laurenshaven_permit_applicant_is_not_an_operator_claim() -> None:
+    repository = build_initial_rotterdam_registry()
+    facility = repository.get_facility("rotterdam_vopak_laurenshaven")
+    sources = repository.sources_for_facility(facility.facility_id)
+    applicant_source = repository.get_source(
+        "src_rotterdam_vopak_laurenshaven_permit_applicant"
+    )
+    operator_sources = [
+        source for source in sources if source.claim_type is ClaimType.OPERATOR
+    ]
+
+    assert applicant_source.claim_type is ClaimType.PERMIT_APPLICANT
+    assert (
+        applicant_source.claim_value
+        == "Vopak Terminal Laurenshaven B.V. (permit applicant)"
+    )
+    assert operator_sources
+    assert all(
+        source.source_id != applicant_source.source_id for source in operator_sources
+    )
+    assert any(
+        source.claim_value == "Vopak Terminal Europoort" for source in operator_sources
+    )
+    assert facility.operator == "Vopak Terminal Europoort"
+
+
 def test_source_ids_are_unique_and_sources_link_to_the_correct_facility() -> None:
     repository = build_initial_rotterdam_registry()
     sources = repository.list_sources()
